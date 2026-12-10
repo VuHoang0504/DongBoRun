@@ -12,6 +12,9 @@ import { BanhChungMesh } from './BanhChungMesh';
 import { NonLaPowerUpMesh } from './NonLaPowerUpMesh';
 import { CaPhePowerUpMesh } from './CaPhePowerUpMesh';
 
+// Items behind the player (World Z = 0) by more than this are hidden so they never sweep through the camera (Z = -7)
+const HIDE_BEHIND_Z = -2.5;
+
 export type ObstacleType = 'HAYSTACK' | 'COW' | 'GATE';
 
 interface ObstacleItem {
@@ -65,10 +68,11 @@ export const TrackSegmentManager: React.FC = () => {
 
   const immunityTimerRef = useRef(0);
 
-  // Create persistent chunk structures (0m to 180m)
+  // Create persistent chunk structures (-30m to 210m)
   const initialChunks = useMemo<ChunkInstance[]>(() => {
     return Array.from({ length: TOTAL_VISIBLE_CHUNKS }).map((_, chunkIdx) => {
-      const z = chunkIdx * CHUNK_LENGTH;
+      // World start Z of this chunk: first chunk sits behind the player so the camera always sees ground
+      const z = (chunkIdx - 1) * CHUNK_LENGTH;
       const obstacles: ObstacleItem[] = [];
       const coins: CoinItem[] = [];
       const powerUps: PowerUpItem[] = [];
@@ -125,6 +129,12 @@ export const TrackSegmentManager: React.FC = () => {
   // Persistent Group references for 100% stable zero-flicker Z translations
   const chunkGroupRefs = useRef<(THREE.Group | null)[]>([]);
   const chunkDataRef = useRef<ChunkInstance[]>(initialChunks);
+  // Per-item group refs (obstacles, coins, power-ups) for visibility culling behind the player
+  const itemRefs = useRef<Record<string, THREE.Group | null>>({});
+  const setItemVisible = (id: string, worldZ: number) => {
+    const el = itemRefs.current[id];
+    if (el) el.visible = worldZ > HIDE_BEHIND_Z;
+  };
 
   useFrame((_, delta) => {
     if (gameState !== 'PLAYING') return;
@@ -152,8 +162,8 @@ export const TrackSegmentManager: React.FC = () => {
       // Translate chunk towards -Z
       group.position.z -= moveDistance;
 
-      // When chunk moves past camera (Z < -CHUNK_LENGTH), recycle back to front seamlessly (+180m)
-      if (group.position.z < -CHUNK_LENGTH) {
+      // When chunk is fully behind the camera (Z < -2 * CHUNK_LENGTH), recycle back to front seamlessly
+      if (group.position.z < -2 * CHUNK_LENGTH) {
         group.position.z += TRACK_TOTAL_LENGTH;
 
         // Reset collected flags for recycled items
@@ -175,6 +185,7 @@ export const TrackSegmentManager: React.FC = () => {
         if (pw.collected) return;
         const pwX = LANE_X_POSITIONS[pw.lane];
         const pwWorldZ = worldChunkZ + pw.offsetZ;
+        setItemVisible(pw.id, pwWorldZ);
         const dist = checkSphereDistance(playerX, playerY, 0, pwX, 0.8, pwWorldZ);
 
         if (dist < 1.3) {
@@ -192,6 +203,7 @@ export const TrackSegmentManager: React.FC = () => {
         let cWorldX = coin.worldX ?? baseCoinX;
         let cWorldY = coin.worldY ?? coin.offsetY;
         let cWorldZ = coin.worldZ ?? worldChunkZ + coin.offsetZ;
+        setItemVisible(coin.id, worldChunkZ + coin.offsetZ);
 
         // Magnet attraction
         if (activePowerUp === 'MAGNET') {
@@ -218,6 +230,8 @@ export const TrackSegmentManager: React.FC = () => {
       chunk.obstacles.forEach((obs) => {
         const obsX = LANE_X_POSITIONS[obs.lane];
         const obsWorldZ = worldChunkZ + obs.offsetZ;
+        setItemVisible(obs.id, obsWorldZ);
+        if (obsWorldZ < HIDE_BEHIND_Z) return;
 
         let obsBox;
         if (obs.type === 'HAYSTACK') {
@@ -301,17 +315,24 @@ export const TrackSegmentManager: React.FC = () => {
           {chunk.obstacles.map((obs) => {
             const posX = LANE_X_POSITIONS[obs.lane];
             const posZ = obs.offsetZ;
-            if (obs.type === 'HAYSTACK') return <HaystackMesh key={obs.id} position={[posX, 0, posZ]} />;
-            if (obs.type === 'COW') return <CowMesh key={obs.id} position={[posX, 0, posZ]} />;
-            if (obs.type === 'GATE') return <GateMesh key={obs.id} position={[0, 0, posZ]} />;
-            return null;
+            return (
+              <group key={obs.id} ref={(el) => (itemRefs.current[obs.id] = el)}>
+                {obs.type === 'HAYSTACK' && <HaystackMesh position={[posX, 0, posZ]} />}
+                {obs.type === 'COW' && <CowMesh position={[posX, 0, posZ]} />}
+                {obs.type === 'GATE' && <GateMesh position={[0, 0, posZ]} />}
+              </group>
+            );
           })}
 
           {/* Render Coins */}
           {chunk.coins.map((coin) => {
             if (coin.collected) return null;
             const posX = LANE_X_POSITIONS[coin.lane];
-            return <CoinMesh key={coin.id} position={[posX, coin.offsetY, coin.offsetZ]} />;
+            return (
+              <group key={coin.id} ref={(el) => (itemRefs.current[coin.id] = el)}>
+                <CoinMesh position={[posX, coin.offsetY, coin.offsetZ]} />
+              </group>
+            );
           })}
 
           {/* Render Power-up Items */}
@@ -319,10 +340,13 @@ export const TrackSegmentManager: React.FC = () => {
             if (pw.collected) return null;
             const posX = LANE_X_POSITIONS[pw.lane];
             const posZ = pw.offsetZ;
-            if (pw.type === 'SHIELD') return <BanhChungMesh key={pw.id} position={[posX, 0.8, posZ]} />;
-            if (pw.type === 'MAGNET') return <NonLaPowerUpMesh key={pw.id} position={[posX, 0.8, posZ]} />;
-            if (pw.type === 'NITRO') return <CaPhePowerUpMesh key={pw.id} position={[posX, 0.8, posZ]} />;
-            return null;
+            return (
+              <group key={pw.id} ref={(el) => (itemRefs.current[pw.id] = el)}>
+                {pw.type === 'SHIELD' && <BanhChungMesh position={[posX, 0.8, posZ]} />}
+                {pw.type === 'MAGNET' && <NonLaPowerUpMesh position={[posX, 0.8, posZ]} />}
+                {pw.type === 'NITRO' && <CaPhePowerUpMesh position={[posX, 0.8, posZ]} />}
+              </group>
+            );
           })}
         </group>
       ))}

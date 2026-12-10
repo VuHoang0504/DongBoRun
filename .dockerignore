@@ -1,0 +1,10 @@
+# Những file/thư mục KHÔNG gửi vào Docker khi build (giống .gitignore)
+node_modules
+dist
+.git
+.claude
+.agents
+docs
+*.tsbuildinfo
+Dockerfile
+.dockerignore

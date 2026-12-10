@@ -18,8 +18,8 @@ export const SLIDE_DURATION = 0.8; // seconds
 
 // Track Chunks
 export const CHUNK_LENGTH = 30; // meters per chunk
-export const TOTAL_VISIBLE_CHUNKS = 7;
-export const TRACK_TOTAL_LENGTH = CHUNK_LENGTH * TOTAL_VISIBLE_CHUNKS; // 210m
+export const TOTAL_VISIBLE_CHUNKS = 8; // one chunk sits behind the player, under the camera
+export const TRACK_TOTAL_LENGTH = CHUNK_LENGTH * TOTAL_VISIBLE_CHUNKS; // 240m
 
 // Power-ups
 export const POWERUP_MAGNET_DURATION = 8; // seconds

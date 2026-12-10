@@ -66,10 +66,12 @@ const SpidermanGLTFModel: React.FC = () => {
   }, [scene]);
 
   return (
-    <group position={[0, yOffset, 0]} rotation={[0, Math.PI, 0]} scale={autoScale}>
-      <primitive object={clonedScene} />
-      {/* Iconic Nón Lá on Spiderman for fun Vietnamese branding */}
-      <mesh position={[0, 1.75, -0.05]} castShadow>
+    <group>
+      <group position={[0, yOffset, 0]} rotation={[0, Math.PI, 0]} scale={autoScale}>
+        <primitive object={clonedScene} />
+      </group>
+      {/* Iconic Nón Lá on Spiderman (world units, outside the model's auto-scale) */}
+      <mesh position={[0, 1.82, 0.05]} castShadow>
         <coneGeometry args={[0.42, 0.28, 32]} />
         <meshStandardMaterial color="#facc15" roughness={0.4} />
       </mesh>
