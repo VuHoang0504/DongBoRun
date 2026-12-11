@@ -1,353 +1,283 @@
-import React, { useRef, useMemo } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { useGameStore, PowerUpType } from '../../store/useGameStore';
-import { LANE_X_POSITIONS, CHUNK_LENGTH, TOTAL_VISIBLE_CHUNKS, TRACK_TOTAL_LENGTH, LaneIndex, POWERUP_SHIELD_DURATION, POWERUP_MAGNET_DURATION, POWERUP_NITRO_DURATION } from '../../utils/constants';
-import { createAABB, checkAABBCollision, checkSphereDistance } from '../../utils/collisionUtils';
-import { HaystackMesh } from './HaystackMesh';
-import { CowMesh } from './CowMesh';
-import { GateMesh } from './GateMesh';
+import { useGameStore, getEffectiveSpeed } from '../../store/useGameStore';
+import {
+  CHUNK_LENGTH,
+  TOTAL_VISIBLE_CHUNKS,
+  TRACK_TOTAL_LENGTH,
+  SAFE_START_DISTANCE,
+  DIFFICULTY_MAX_DISTANCE,
+  PLAYER_WIDTH,
+  PLAYER_HEIGHT,
+  PLAYER_SLIDE_HEIGHT,
+  HIT_IMMUNITY,
+} from '../../utils/constants';
+import { createAABB, checkAABBCollision } from '../../utils/collisionUtils';
+import { playerRuntime } from '../../game/playerRuntime';
+import { ChunkContent, generateChunk, emptyChunk, welcomeChunk, laneX, OBSTACLE_BOX } from '../../game/patterns';
+import { HaystackMesh, CartMesh, CowMesh, BuffaloMesh, BambooMesh, GateMesh } from './obstacles/ObstacleMeshes';
 import { CoinMesh } from './CoinMesh';
 import { BanhChungMesh } from './BanhChungMesh';
 import { NonLaPowerUpMesh } from './NonLaPowerUpMesh';
 import { CaPhePowerUpMesh } from './CaPhePowerUpMesh';
+import { ChunkGround, ChunkScenery, SceneryItem, generateScenery } from './scenery/ChunkScenery';
 
 // Items behind the player (World Z = 0) by more than this are hidden so they never sweep through the camera (Z = -7)
 const HIDE_BEHIND_Z = -2.5;
+const BUFFALO_WALK_SPEED = 2.6;
+const BUFFALO_TRIGGER_Z = 45;
+const MAGNET_RADIUS = 9;
+const PICKUP_RADIUS = 1.25;
 
-export type ObstacleType = 'HAYSTACK' | 'COW' | 'GATE';
-
-interface ObstacleItem {
-  id: string;
-  type: ObstacleType;
-  lane: LaneIndex;
-  offsetZ: number;
+interface ChunkState {
+  content: ChunkContent;
+  scenery: SceneryItem[];
 }
 
-interface CoinItem {
-  id: string;
-  lane: LaneIndex;
-  offsetZ: number;
-  offsetY: number;
-  // Dynamic world position override when attracted by magnet
-  worldX?: number;
-  worldY?: number;
-  worldZ?: number;
-  collected?: boolean;
-}
+const COW_COLORS = [
+  { color: '#c98a4b', spot: '#f5e6cf' },
+  { color: '#8b5a2b', spot: '#e8d3b0' },
+  { color: '#f1e4cf', spot: '#3f3f46' },
+];
 
-interface PowerUpItem {
-  id: string;
-  type: PowerUpType;
-  lane: LaneIndex;
-  offsetZ: number;
-  collected?: boolean;
-}
+type RegisterRef = (id: string, el: THREE.Group | null) => void;
 
-interface ChunkInstance {
-  id: string;
-  initialZ: number;
-  obstacles: ObstacleItem[];
-  coins: CoinItem[];
-  powerUps: PowerUpItem[];
-}
+/** Renders one chunk's items. Memoised: only re-renders when its content is regenerated. */
+const ChunkItems: React.FC<{ content: ChunkContent; register: RegisterRef }> = React.memo(({ content, register }) => (
+  <group>
+    {content.obstacles.map((o, i) => {
+      const x = o.type === 'GATE' ? 0 : laneX(o.lane);
+      return (
+        <group key={o.id} ref={(el) => register(o.id, el)} position={[x, 0, o.offsetZ]}>
+          {o.type === 'HAYSTACK' && <HaystackMesh />}
+          {o.type === 'CART' && <CartMesh />}
+          {o.type === 'COW' && <CowMesh {...COW_COLORS[i % COW_COLORS.length]} />}
+          {o.type === 'BUFFALO' && (
+            <group rotation={[0, o.dir === -1 ? 1.1 : -1.1, 0]}>
+              <BuffaloMesh />
+            </group>
+          )}
+          {o.type === 'BAMBOO' && <BambooMesh side={o.lane === 0 ? 1 : -1} />}
+          {o.type === 'GATE' && <GateMesh />}
+        </group>
+      );
+    })}
+    {content.coins.map((c) => (
+      <group key={c.id} ref={(el) => register(c.id, el)} position={[laneX(c.lane), c.offsetY, c.offsetZ]}>
+        <CoinMesh position={[0, 0, 0]} />
+      </group>
+    ))}
+    {content.powerUps.map((p) => (
+      <group key={p.id} ref={(el) => register(p.id, el)} position={[laneX(p.lane), 0.8, p.offsetZ]}>
+        {p.type === 'SHIELD' && <BanhChungMesh position={[0, 0, 0]} />}
+        {p.type === 'MAGNET' && <NonLaPowerUpMesh position={[0, 0, 0]} />}
+        {p.type === 'NITRO' && <CaPhePowerUpMesh position={[0, 0, 0]} />}
+      </group>
+    ))}
+  </group>
+));
+
+const initialChunks = (): ChunkState[] =>
+  Array.from({ length: TOTAL_VISIBLE_CHUNKS }).map((_, idx) => {
+    const z = (idx - 1) * CHUNK_LENGTH;
+    const key = `${idx}_0`;
+    let content: ChunkContent;
+    if (z < CHUNK_LENGTH) content = emptyChunk(key);
+    else if (z < SAFE_START_DISTANCE) content = welcomeChunk(key);
+    else content = generateChunk(key, 0);
+    return { content, scenery: generateScenery() };
+  });
 
 export const TrackSegmentManager: React.FC = () => {
-  const {
-    gameState,
-    speed,
-    currentLane,
-    isJumping,
-    isSliding,
-    addCoin,
-    activatePowerUp,
-    activePowerUp,
-    updatePowerUpTimer,
-    gameOver,
-  } = useGameStore();
+  const [chunks, setChunks] = useState<ChunkState[]>(initialChunks);
+  const liveChunks = useRef<ChunkState[]>(chunks);
+  const zs = useRef<number[]>(chunks.map((_, idx) => (idx - 1) * CHUNK_LENGTH));
+  const groupRefs = useRef<(THREE.Group | null)[]>([]);
+  const itemRefs = useRef(new Map<string, THREE.Group>());
+  /** Items that are gone: collected coins/power-ups, knocked-away or cleared obstacles */
+  const removed = useRef(new Set<string>());
+  /** Chunk-local positions of coins pulled by the magnet */
+  const coinPos = useRef(new Map<string, THREE.Vector3>());
+  const buffaloX = useRef(new Map<string, number>());
+  const generation = useRef(0);
+  const lastReviveToken = useRef(useGameStore.getState().reviveToken);
+  const playerBox = useRef(createAABB(0, 0, 0, 0, 0, 0));
+  const obsBox = useRef(createAABB(0, 0, 0, 0, 0, 0));
 
-  const immunityTimerRef = useRef(0);
-
-  // Create persistent chunk structures (-30m to 210m)
-  const initialChunks = useMemo<ChunkInstance[]>(() => {
-    return Array.from({ length: TOTAL_VISIBLE_CHUNKS }).map((_, chunkIdx) => {
-      // World start Z of this chunk: first chunk sits behind the player so the camera always sees ground
-      const z = (chunkIdx - 1) * CHUNK_LENGTH;
-      const obstacles: ObstacleItem[] = [];
-      const coins: CoinItem[] = [];
-      const powerUps: PowerUpItem[] = [];
-
-      if (z >= 60) {
-        const rand = (chunkIdx * 17) % 100 / 100;
-        const lane = (chunkIdx % 3) as LaneIndex;
-
-        // Obstacles
-        if (rand < 0.4) {
-          obstacles.push({ id: `obs_${chunkIdx}`, type: 'HAYSTACK', lane, offsetZ: 15 });
-        } else if (rand < 0.7) {
-          obstacles.push({ id: `obs_${chunkIdx}`, type: 'COW', lane, offsetZ: 15 });
-        } else {
-          obstacles.push({ id: `obs_${chunkIdx}`, type: 'GATE', lane: 1, offsetZ: 15 });
-        }
-
-        // Coins
-        const coinLane = ((lane + 1) % 3) as LaneIndex;
-        for (let i = 0; i < 5; i++) {
-          coins.push({
-            id: `coin_${chunkIdx}_${i}`,
-            lane: coinLane,
-            offsetZ: 5 + i * 4,
-            offsetY: 0.8,
-            collected: false,
-          });
-        }
-
-        // Power-Up Item
-        if (chunkIdx % 2 === 0) {
-          const pTypes: PowerUpType[] = ['SHIELD', 'MAGNET', 'NITRO'];
-          const pType = pTypes[chunkIdx % 3];
-          powerUps.push({
-            id: `pw_${chunkIdx}`,
-            type: pType,
-            lane: ((lane + 2) % 3) as LaneIndex,
-            offsetZ: 24,
-            collected: false,
-          });
-        }
-      }
-
-      return {
-        id: `chunk_${chunkIdx}`,
-        initialZ: z,
-        obstacles,
-        coins,
-        powerUps,
-      };
-    });
+  const register = useCallback<RegisterRef>((id, el) => {
+    if (el) itemRefs.current.set(id, el);
+    else itemRefs.current.delete(id);
   }, []);
 
-  // Persistent Group references for 100% stable zero-flicker Z translations
-  const chunkGroupRefs = useRef<(THREE.Group | null)[]>([]);
-  const chunkDataRef = useRef<ChunkInstance[]>(initialChunks);
-  // Per-item group refs (obstacles, coins, power-ups) for visibility culling behind the player
-  const itemRefs = useRef<Record<string, THREE.Group | null>>({});
-  const setItemVisible = (id: string, worldZ: number) => {
-    const el = itemRefs.current[id];
-    if (el) el.visible = worldZ > HIDE_BEHIND_Z;
-  };
+  useFrame((_, rawDelta) => {
+    const delta = Math.min(rawDelta, 0.05);
+    const s = useGameStore.getState();
+    const playing = s.gameState === 'PLAYING';
+    let regenerated = false;
 
-  useFrame((_, delta) => {
-    if (gameState !== 'PLAYING') return;
-
-    // Update active power-up timer
-    updatePowerUpTimer(delta);
-    if (immunityTimerRef.current > 0) {
-      immunityTimerRef.current -= delta;
+    if (playing) {
+      s.updatePowerUpTimer(delta);
+      const move = getEffectiveSpeed(s) * delta;
+      s.advance(move);
+      for (let i = 0; i < zs.current.length; i++) zs.current[i] -= move;
     }
 
-    const currentSpeed = activePowerUp === 'NITRO' ? Math.max(speed, 32) : speed;
-    const moveDistance = currentSpeed * delta;
-
-    // Player position & 3D box (World Z = 0)
-    const playerX = LANE_X_POSITIONS[currentLane];
-    const playerY = isJumping ? 1.8 : isSliding ? 0.35 : 0.7;
-    const playerHeight = isSliding ? 0.5 : 1.4;
-    const playerBox = createAABB(playerX, isSliding ? 0 : playerY - 0.7, 0, 0.6, playerHeight, 0.6);
-
-    // Update chunk positions directly in Three.js transform graph (No React state re-renders!)
-    chunkDataRef.current.forEach((chunk, idx) => {
-      const group = chunkGroupRefs.current[idx];
-      if (!group) return;
-
-      // Translate chunk towards -Z
-      group.position.z -= moveDistance;
-
-      // When chunk is fully behind the camera (Z < -2 * CHUNK_LENGTH), recycle back to front seamlessly
-      if (group.position.z < -2 * CHUNK_LENGTH) {
-        group.position.z += TRACK_TOTAL_LENGTH;
-
-        // Reset collected flags for recycled items
-        chunk.coins.forEach((c) => {
-          c.collected = false;
-          delete c.worldX;
-          delete c.worldY;
-          delete c.worldZ;
+    // Revive: clear everything dangerous right in front of the player
+    if (s.reviveToken !== lastReviveToken.current) {
+      lastReviveToken.current = s.reviveToken;
+      liveChunks.current.forEach((chunk, idx) => {
+        chunk.content.obstacles.forEach((o) => {
+          const wz = zs.current[idx] + o.offsetZ;
+          if (wz > -5 && wz < 55) removed.current.add(o.id);
         });
-        chunk.powerUps.forEach((p) => {
-          p.collected = false;
+      });
+    }
+
+    const st = useGameStore.getState();
+    const px = playerRuntime.x;
+    const py = playerRuntime.y;
+    const height = playerRuntime.sliding ? PLAYER_SLIDE_HEIGHT : PLAYER_HEIGHT;
+    const pBox = playerBox.current;
+    pBox.minX = px - PLAYER_WIDTH / 2;
+    pBox.maxX = px + PLAYER_WIDTH / 2;
+    pBox.minY = py;
+    pBox.maxY = py + height;
+    pBox.minZ = -0.35;
+    pBox.maxZ = 0.35;
+    const pullCoins = st.activePowerUp === 'MAGNET' || st.activePowerUp === 'NITRO';
+
+    for (let idx = 0; idx < liveChunks.current.length; idx++) {
+      // Recycle chunks that are fully behind the camera
+      if (zs.current[idx] < -2 * CHUNK_LENGTH) {
+        zs.current[idx] += TRACK_TOTAL_LENGTH;
+        const old = liveChunks.current[idx].content;
+        [...old.obstacles, ...old.coins, ...old.powerUps].forEach((it) => {
+          removed.current.delete(it.id);
+          coinPos.current.delete(it.id);
+          buffaloX.current.delete(it.id);
         });
+        const difficulty = Math.min(1, st.distance / DIFFICULTY_MAX_DISTANCE);
+        liveChunks.current[idx] = {
+          content: generateChunk(`${idx}_${++generation.current}`, difficulty),
+          scenery: generateScenery(),
+        };
+        regenerated = true;
       }
 
-      const worldChunkZ = group.position.z;
+      const chunkZ = zs.current[idx];
+      const group = groupRefs.current[idx];
+      if (group) group.position.z = chunkZ;
 
-      // 1. Process Power-up Items Collision
-      chunk.powerUps.forEach((pw) => {
-        if (pw.collected) return;
-        const pwX = LANE_X_POSITIONS[pw.lane];
-        const pwWorldZ = worldChunkZ + pw.offsetZ;
-        setItemVisible(pw.id, pwWorldZ);
-        const dist = checkSphereDistance(playerX, playerY, 0, pwX, 0.8, pwWorldZ);
+      const { content } = liveChunks.current[idx];
 
-        if (dist < 1.3) {
-          pw.collected = true;
-          if (pw.type === 'SHIELD') activatePowerUp('SHIELD', POWERUP_SHIELD_DURATION);
-          if (pw.type === 'MAGNET') activatePowerUp('MAGNET', POWERUP_MAGNET_DURATION);
-          if (pw.type === 'NITRO') activatePowerUp('NITRO', POWERUP_NITRO_DURATION);
+      // ---- Power-ups
+      for (const pw of content.powerUps) {
+        const el = itemRefs.current.get(pw.id);
+        const wz = chunkZ + pw.offsetZ;
+        const gone = removed.current.has(pw.id);
+        if (el) el.visible = !gone && wz > HIDE_BEHIND_Z;
+        if (!playing || gone) continue;
+        const dx = px - laneX(pw.lane);
+        const dy = py + 0.8 - 0.8;
+        if (Math.abs(wz) < 1.3 && Math.hypot(dx, dy, wz) < 1.4) {
+          removed.current.add(pw.id);
+          st.activatePowerUp(pw.type);
         }
-      });
+      }
 
-      // 2. Process Coins Collection & Magnet Attraction
-      chunk.coins.forEach((coin) => {
-        if (coin.collected) return;
-        const baseCoinX = LANE_X_POSITIONS[coin.lane];
-        let cWorldX = coin.worldX ?? baseCoinX;
-        let cWorldY = coin.worldY ?? coin.offsetY;
-        let cWorldZ = coin.worldZ ?? worldChunkZ + coin.offsetZ;
-        setItemVisible(coin.id, worldChunkZ + coin.offsetZ);
+      // ---- Coins (+ magnet)
+      for (const coin of content.coins) {
+        const el = itemRefs.current.get(coin.id);
+        const gone = removed.current.has(coin.id);
+        let pos = coinPos.current.get(coin.id);
+        const cx = pos ? pos.x : laneX(coin.lane);
+        const cy = pos ? pos.y : coin.offsetY;
+        const cz = pos ? pos.z : coin.offsetZ;
+        const wz = chunkZ + cz;
+        if (el) el.visible = !gone && wz > HIDE_BEHIND_Z;
+        if (!playing || gone) continue;
 
-        // Magnet attraction
-        if (activePowerUp === 'MAGNET') {
-          const distToPlayer = checkSphereDistance(playerX, playerY, 0, cWorldX, cWorldY, cWorldZ);
-          if (distToPlayer < 8.5) {
-            cWorldX += (playerX - cWorldX) * delta * 14;
-            cWorldY += (playerY - cWorldY) * delta * 14;
-            cWorldZ += (0 - cWorldZ) * delta * 14;
-            coin.worldX = cWorldX;
-            coin.worldY = cWorldY;
-            coin.worldZ = cWorldZ;
+        const dx = px - cx;
+        const dy = py + 0.8 - cy;
+        if (pullCoins && wz > -1 && wz < MAGNET_RADIUS * 2 && Math.abs(dx) < MAGNET_RADIUS) {
+          if (!pos) {
+            pos = new THREE.Vector3(cx, cy, cz);
+            coinPos.current.set(coin.id, pos);
+          }
+          const k = Math.min(1, delta * 10);
+          pos.x += dx * k;
+          pos.y += dy * k;
+          pos.z += (-chunkZ - pos.z) * k; // toward world z = 0
+          if (el) el.position.copy(pos);
+        }
+
+        const wzNow = chunkZ + (pos ? pos.z : cz);
+        if (Math.hypot(px - (pos ? pos.x : cx), py + 0.8 - (pos ? pos.y : cy), wzNow) < PICKUP_RADIUS) {
+          removed.current.add(coin.id);
+          if (el) el.visible = false;
+          st.addCoin(1);
+        }
+      }
+
+      // ---- Obstacles
+      for (const obs of content.obstacles) {
+        const el = itemRefs.current.get(obs.id);
+        const wz = chunkZ + obs.offsetZ;
+        const gone = removed.current.has(obs.id);
+        if (el) el.visible = !gone && wz > HIDE_BEHIND_Z;
+        if (!playing || gone || wz < HIDE_BEHIND_Z) continue;
+
+        let ox: number = obs.type === 'GATE' ? 0 : laneX(obs.lane);
+        if (obs.type === 'BUFFALO') {
+          ox = buffaloX.current.get(obs.id) ?? ox;
+          if (wz < BUFFALO_TRIGGER_Z && obs.dir) {
+            ox = THREE.MathUtils.clamp(ox + obs.dir * BUFFALO_WALK_SPEED * delta, -2.6, 2.6);
+            buffaloX.current.set(obs.id, ox);
+            if (el) el.position.x = ox;
           }
         }
 
-        // Pickup check
-        const pickupDist = checkSphereDistance(playerX, playerY, 0, cWorldX, cWorldY, cWorldZ);
-        if (pickupDist < 1.3) {
-          coin.collected = true;
-          addCoin(1);
-        }
-      });
+        if (Math.abs(wz) > 3) continue; // cheap reject
+        const box = OBSTACLE_BOX[obs.type];
+        const ob = obsBox.current;
+        ob.minX = ox - box.w / 2;
+        ob.maxX = ox + box.w / 2;
+        ob.minY = box.bottom;
+        ob.maxY = box.bottom + box.h;
+        ob.minZ = wz - box.d / 2;
+        ob.maxZ = wz + box.d / 2;
 
-      // 3. Process Obstacles Collisions
-      chunk.obstacles.forEach((obs) => {
-        const obsX = LANE_X_POSITIONS[obs.lane];
-        const obsWorldZ = worldChunkZ + obs.offsetZ;
-        setItemVisible(obs.id, obsWorldZ);
-        if (obsWorldZ < HIDE_BEHIND_Z) return;
+        if (!checkAABBCollision(pBox, ob)) continue;
 
-        let obsBox;
-        if (obs.type === 'HAYSTACK') {
-          obsBox = createAABB(obsX, 0, obsWorldZ, 1.4, 1.3, 1.2);
-        } else if (obs.type === 'COW') {
-          obsBox = createAABB(obsX, 0, obsWorldZ, 1.0, 1.2, 1.4);
+        const now = useGameStore.getState();
+        if (now.activePowerUp === 'NITRO') {
+          // Coffee rush: knock it out of the way
+          removed.current.add(obs.id);
+          playerRuntime.crashShake = 0.15;
+        } else if (playerRuntime.immunity > 0) {
+          // Still blinking from a previous hit / revive
+        } else if (now.activePowerUp === 'SHIELD' && playerRuntime.shieldHits > 0) {
+          removed.current.add(obs.id);
+          playerRuntime.immunity = HIT_IMMUNITY;
+          now.consumeShieldHit();
         } else {
-          // GATE (Sliding required)
-          obsBox = createAABB(0, 1.2, obsWorldZ, 2.6, 0.45, 0.4);
+          now.gameOver();
+          return;
         }
+      }
+    }
 
-        if (checkAABBCollision(playerBox, obsBox)) {
-          if (activePowerUp === 'NITRO') {
-            // Invulnerable Nitro surge
-            return;
-          } else if (activePowerUp === 'SHIELD') {
-            // Shield absorbs hit
-            activatePowerUp('NONE', 0);
-            immunityTimerRef.current = 1.2;
-          } else if (immunityTimerRef.current <= 0) {
-            // Game Over
-            gameOver();
-          }
-        }
-      });
-    });
+    if (regenerated) setChunks([...liveChunks.current]);
   });
 
   return (
     <group>
-      {initialChunks.map((chunk, idx) => (
-        <group
-          key={chunk.id}
-          ref={(el) => (chunkGroupRefs.current[idx] = el)}
-          position={[0, 0, chunk.initialZ]}
-        >
-          {/* Ground Dirt Track */}
-          <mesh receiveShadow position={[0, -0.01, CHUNK_LENGTH / 2]} rotation={[-Math.PI / 2, 0, 0]}>
-            <planeGeometry args={[9, CHUNK_LENGTH]} />
-            <meshStandardMaterial color="#854d0e" roughness={0.9} />
-          </mesh>
-
-          {/* Lane Markers */}
-          {LANE_X_POSITIONS.map((xPos, laneIdx) => (
-            <mesh key={laneIdx} position={[xPos, 0.001, CHUNK_LENGTH / 2]} rotation={[-Math.PI / 2, 0, 0]}>
-              <planeGeometry args={[0.08, CHUNK_LENGTH]} />
-              <meshBasicMaterial color="#fde047" opacity={0.35} transparent />
-            </mesh>
-          ))}
-
-          {/* Left Paddy Field */}
-          <mesh receiveShadow position={[64.5, -0.05, CHUNK_LENGTH / 2]} rotation={[-Math.PI / 2, 0, 0]}>
-            <planeGeometry args={[120, CHUNK_LENGTH]} />
-            <meshStandardMaterial color="#15803d" roughness={0.8} />
-          </mesh>
-
-          {/* Right Paddy Field */}
-          <mesh receiveShadow position={[-64.5, -0.05, CHUNK_LENGTH / 2]} rotation={[-Math.PI / 2, 0, 0]}>
-            <planeGeometry args={[120, CHUNK_LENGTH]} />
-            <meshStandardMaterial color="#166534" roughness={0.8} />
-          </mesh>
-
-          {/* Roadside Bamboo Posts */}
-          {Array.from({ length: 4 }).map((_, i) => {
-            const zPos = i * (CHUNK_LENGTH / 4);
-            return (
-              <group key={i}>
-                <mesh position={[4.2, 0.6, zPos]} castShadow>
-                  <cylinderGeometry args={[0.08, 0.08, 1.2, 8]} />
-                  <meshStandardMaterial color="#4ade80" roughness={0.5} />
-                </mesh>
-                <mesh position={[-4.2, 0.6, zPos]} castShadow>
-                  <cylinderGeometry args={[0.08, 0.08, 1.2, 8]} />
-                  <meshStandardMaterial color="#4ade80" roughness={0.5} />
-                </mesh>
-              </group>
-            );
-          })}
-
-          {/* Render Obstacles */}
-          {chunk.obstacles.map((obs) => {
-            const posX = LANE_X_POSITIONS[obs.lane];
-            const posZ = obs.offsetZ;
-            return (
-              <group key={obs.id} ref={(el) => (itemRefs.current[obs.id] = el)}>
-                {obs.type === 'HAYSTACK' && <HaystackMesh position={[posX, 0, posZ]} />}
-                {obs.type === 'COW' && <CowMesh position={[posX, 0, posZ]} />}
-                {obs.type === 'GATE' && <GateMesh position={[0, 0, posZ]} />}
-              </group>
-            );
-          })}
-
-          {/* Render Coins */}
-          {chunk.coins.map((coin) => {
-            if (coin.collected) return null;
-            const posX = LANE_X_POSITIONS[coin.lane];
-            return (
-              <group key={coin.id} ref={(el) => (itemRefs.current[coin.id] = el)}>
-                <CoinMesh position={[posX, coin.offsetY, coin.offsetZ]} />
-              </group>
-            );
-          })}
-
-          {/* Render Power-up Items */}
-          {chunk.powerUps.map((pw) => {
-            if (pw.collected) return null;
-            const posX = LANE_X_POSITIONS[pw.lane];
-            const posZ = pw.offsetZ;
-            return (
-              <group key={pw.id} ref={(el) => (itemRefs.current[pw.id] = el)}>
-                {pw.type === 'SHIELD' && <BanhChungMesh position={[posX, 0.8, posZ]} />}
-                {pw.type === 'MAGNET' && <NonLaPowerUpMesh position={[posX, 0.8, posZ]} />}
-                {pw.type === 'NITRO' && <CaPhePowerUpMesh position={[posX, 0.8, posZ]} />}
-              </group>
-            );
-          })}
+      {chunks.map((chunk, idx) => (
+        <group key={idx} ref={(el) => (groupRefs.current[idx] = el)} position={[0, 0, zs.current[idx]]}>
+          <ChunkGround />
+          <ChunkScenery items={chunk.scenery} />
+          <ChunkItems key={chunk.content.key} content={chunk.content} register={register} />
         </group>
       ))}
     </group>

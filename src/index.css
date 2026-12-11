@@ -3,7 +3,6 @@
 @tailwind utilities;
 
 @layer base {
-
   html,
   body,
   #root {
@@ -18,20 +17,112 @@
   }
 }
 
-/* Custom Dong Bo Rush UI utility classes */
+/* ---------- Đồng Bò Rush UI kit: warm "giấy dó" paper, wood frames, lacquer buttons ---------- */
+
+.paper-card {
+  background:
+    radial-gradient(circle at 15% 10%, rgba(255, 255, 255, 0.7), transparent 40%),
+    linear-gradient(180deg, #fffaf0 0%, #fbefd5 100%);
+  border: 3px solid #8a5a2b;
+  border-radius: 24px;
+  box-shadow: 0 6px 0 #5c3a1a, 0 18px 40px rgba(30, 15, 5, 0.35);
+  color: #3b2412;
+}
+
+.paper-chip {
+  background: rgba(255, 250, 240, 0.92);
+  border: 2px solid #8a5a2b;
+  border-radius: 16px;
+  box-shadow: 0 3px 0 #5c3a1a, 0 8px 18px rgba(30, 15, 5, 0.25);
+  color: #3b2412;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 18px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, filter 0.15s ease;
+  border-width: 3px;
+  border-style: solid;
+}
+.btn:hover {
+  filter: brightness(1.06);
+}
+.btn:active {
+  transform: translateY(3px);
+}
+.btn:disabled {
+  filter: grayscale(0.7);
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.btn-primary {
+  color: #fff8e1;
+  background: linear-gradient(180deg, #f97316 0%, #dc2626 100%);
+  border-color: #7f1d1d;
+  box-shadow: 0 5px 0 #7f1d1d, 0 10px 20px rgba(127, 29, 29, 0.35);
+  text-shadow: 0 2px 0 rgba(127, 29, 29, 0.6);
+}
+.btn-primary:active {
+  box-shadow: 0 2px 0 #7f1d1d;
+}
+
+.btn-green {
+  color: #f7fee7;
+  background: linear-gradient(180deg, #65a30d 0%, #3f6212 100%);
+  border-color: #1a2e05;
+  box-shadow: 0 5px 0 #1a2e05;
+  text-shadow: 0 2px 0 rgba(26, 46, 5, 0.6);
+}
+.btn-green:active {
+  box-shadow: 0 2px 0 #1a2e05;
+}
+
+.btn-gold {
+  color: #422006;
+  background: linear-gradient(180deg, #fde047 0%, #f59e0b 100%);
+  border-color: #92400e;
+  box-shadow: 0 5px 0 #92400e;
+}
+.btn-gold:active {
+  box-shadow: 0 2px 0 #92400e;
+}
+
+.btn-paper {
+  color: #3b2412;
+  background: linear-gradient(180deg, #fffaf0 0%, #f3e2bd 100%);
+  border-color: #8a5a2b;
+  box-shadow: 0 4px 0 #5c3a1a;
+}
+.btn-paper:active {
+  box-shadow: 0 1px 0 #5c3a1a;
+}
+
+.title-outline {
+  color: #fde047;
+  -webkit-text-stroke: 7px #7c2d12;
+  paint-order: stroke fill;
+  text-shadow: 0 6px 0 #4a1d0a, 0 12px 24px rgba(0, 0, 0, 0.35);
+}
+
+.text-outline {
+  -webkit-text-stroke: 4px #3b2412;
+  paint-order: stroke fill;
+}
+
+.bamboo-bar {
+  background: repeating-linear-gradient(90deg, #84cc16 0 46px, #65a30d 46px 50px);
+}
+
+/* Legacy helpers kept for older components */
 .gold-gradient-text {
   background: linear-gradient(135deg, #fef08a 0%, #facc15 50%, #ca8a04 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
-}
-
-.bamboo-gradient-bg {
-  background: linear-gradient(135deg, #15803d 0%, #166534 100%);
-}
-
-.dong-bo-card {
-  background: rgba(30, 41, 59, 0.85);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(250, 204, 21, 0.3);
-  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5), 0 8px 10px -6px rgba(0, 0, 0, 0.5);
 }

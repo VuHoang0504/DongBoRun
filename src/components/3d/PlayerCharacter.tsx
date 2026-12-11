@@ -1,222 +1,214 @@
-import React, { useRef, Suspense, useMemo } from 'react';
+import React, { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
-import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
-import { useGameStore } from '../../store/useGameStore';
+import { useGameStore, getEffectiveSpeed } from '../../store/useGameStore';
+import { useProgressStore } from '../../store/useProgressStore';
+import { getCharacter } from '../../data/characters';
 import { LANE_X_POSITIONS, JUMP_DURATION, JUMP_HEIGHT, SLIDE_DURATION, LANE_SWITCH_SPEED } from '../../utils/constants';
+import { playerRuntime } from '../../game/playerRuntime';
+import { ChibiFarmer, FarmerPose } from './character/ChibiFarmer';
 
-// Import Spiderman GLTF via Vite static asset URL resolver
-import spidermanGlbUrl from '../../assets/models/spiderman.glb?url';
-
-// Procedural Fallback Mesh (Chú bé Tèo) if GLTF model is loading
-const ProceduralTeoMesh: React.FC = () => {
-  return (
-    <group position={[0, 0, 0]}>
-      {/* Torso */}
-      <mesh position={[0, 0.85, 0]} castShadow>
-        <boxGeometry args={[0.55, 0.75, 0.35]} />
-        <meshStandardMaterial color="#78350f" roughness={0.7} />
-      </mesh>
-      {/* Head */}
-      <mesh position={[0, 1.45, 0]} castShadow>
-        <sphereGeometry args={[0.22, 16, 16]} />
-        <meshStandardMaterial color="#fde047" roughness={0.5} />
-      </mesh>
-      {/* Nón Lá */}
-      <mesh position={[0, 1.72, 0]} castShadow>
-        <coneGeometry args={[0.48, 0.32, 32]} />
-        <meshStandardMaterial color="#facc15" roughness={0.4} />
-      </mesh>
-    </group>
+/** Small dust puffs kicked up behind the feet while running. */
+const DustTrail: React.FC = () => {
+  const COUNT = 10;
+  const refs = useRef<(THREE.Mesh | null)[]>([]);
+  const life = useRef<number[]>(Array.from({ length: COUNT }, (_, i) => i / COUNT));
+  const geom = useMemo(() => new THREE.SphereGeometry(0.12, 6, 5), []);
+  const mats = useMemo(
+    () => Array.from({ length: COUNT }, () => new THREE.MeshBasicMaterial({ color: '#d6b38a', transparent: true, depthWrite: false })),
+    []
   );
-};
 
-// 3D Spiderman Model Loaded with Auto-Scaling & Auto-Centering
-const SpidermanGLTFModel: React.FC = () => {
-  const { scene } = useGLTF(spidermanGlbUrl);
-
-  // Auto-Scale & Auto-Center Bounding Box Math
-  const { clonedScene, autoScale, yOffset } = useMemo(() => {
-    const clone = scene.clone(true);
-
-    // Compute bounding box
-    const box = new THREE.Box3().setFromObject(clone);
-    const size = new THREE.Vector3();
-    box.getSize(size);
-
-    // Standard human height target = 1.75 meters
-    const currentHeight = size.y > 0 ? size.y : 1;
-    const targetScale = 1.75 / currentHeight;
-
-    // Feet Y offset alignment
-    const minCalculatedY = box.min.y * targetScale;
-
-    clone.traverse((child: THREE.Object3D) => {
-      if ((child as THREE.Mesh).isMesh) {
-        child.castShadow = true;
-        child.receiveShadow = true;
+  useFrame((_, delta) => {
+    const s = useGameStore.getState();
+    const running = s.gameState === 'PLAYING' && playerRuntime.y < 0.05;
+    const speed = getEffectiveSpeed(s);
+    refs.current.forEach((m, i) => {
+      if (!m) return;
+      life.current[i] += delta * 1.8;
+      if (life.current[i] >= 1) {
+        life.current[i] = 0;
+        m.position.set((Math.random() - 0.5) * 0.35, 0.08, -0.15);
       }
+      const l = life.current[i];
+      m.position.z -= delta * speed * 0.25;
+      m.position.y += delta * 0.5;
+      m.scale.setScalar(0.4 + l * 1.4);
+      mats[i].opacity = running ? (1 - l) * 0.45 : 0;
     });
-
-    return {
-      clonedScene: clone,
-      autoScale: targetScale,
-      yOffset: -minCalculatedY,
-    };
-  }, [scene]);
+  });
 
   return (
     <group>
-      <group position={[0, yOffset, 0]} rotation={[0, Math.PI, 0]} scale={autoScale}>
-        <primitive object={clonedScene} />
-      </group>
-      {/* Iconic Nón Lá on Spiderman (world units, outside the model's auto-scale) */}
-      <mesh position={[0, 1.82, 0.05]} castShadow>
-        <coneGeometry args={[0.42, 0.28, 32]} />
-        <meshStandardMaterial color="#facc15" roughness={0.4} />
-      </mesh>
+      {mats.map((mat, i) => (
+        <mesh key={i} ref={(el) => (refs.current[i] = el)} geometry={geom} material={mat} />
+      ))}
     </group>
   );
 };
 
-// Preload GLTF Model
-useGLTF.preload(spidermanGlbUrl);
+const PowerUpAura: React.FC = () => {
+  const activePowerUp = useGameStore((s) => s.activePowerUp);
+  const spin = useRef<THREE.Group>(null);
+
+  useFrame((state, delta) => {
+    if (!spin.current) return;
+    spin.current.rotation.y += delta * (activePowerUp === 'MAGNET' ? 4 : 2);
+    if (activePowerUp === 'NITRO') spin.current.scale.setScalar(1 + Math.sin(state.clock.elapsedTime * 30) * 0.06);
+    else spin.current.scale.setScalar(1);
+  });
+
+  if (activePowerUp === 'NONE') return null;
+
+  return (
+    <group ref={spin} position={[0, 0.85, 0]}>
+      {activePowerUp === 'SHIELD' && (
+        <>
+          <mesh>
+            <sphereGeometry args={[1.05, 24, 18]} />
+            <meshBasicMaterial color="#4ade80" transparent opacity={0.16} depthWrite={false} />
+          </mesh>
+          {/* Lá dong leaves orbiting */}
+          {Array.from({ length: 6 }).map((_, i) => {
+            const a = (i / 6) * Math.PI * 2;
+            return (
+              <mesh key={i} position={[Math.cos(a) * 1.05, Math.sin(a * 2) * 0.25, Math.sin(a) * 1.05]} rotation={[0.4, -a, 0.6]}>
+                <boxGeometry args={[0.32, 0.03, 0.16]} />
+                <meshBasicMaterial color="#16a34a" />
+              </mesh>
+            );
+          })}
+        </>
+      )}
+      {activePowerUp === 'MAGNET' && (
+        <>
+          <mesh rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[1.0, 0.035, 8, 40]} />
+            <meshBasicMaterial color="#38bdf8" transparent opacity={0.8} />
+          </mesh>
+          <mesh rotation={[Math.PI / 2.4, 0.5, 0]}>
+            <torusGeometry args={[1.15, 0.02, 8, 40]} />
+            <meshBasicMaterial color="#7dd3fc" transparent opacity={0.6} />
+          </mesh>
+        </>
+      )}
+      {activePowerUp === 'NITRO' && (
+        <>
+          <mesh>
+            <sphereGeometry args={[1.0, 18, 14]} />
+            <meshBasicMaterial color="#f97316" transparent opacity={0.18} depthWrite={false} />
+          </mesh>
+          {/* Speed streak behind the runner */}
+          <mesh position={[0, -0.2, -1.4]} rotation={[-Math.PI / 2, 0, 0]}>
+            <coneGeometry args={[0.55, 2.4, 16, 1, true]} />
+            <meshBasicMaterial color="#fb923c" transparent opacity={0.35} side={THREE.DoubleSide} depthWrite={false} />
+          </mesh>
+        </>
+      )}
+    </group>
+  );
+};
 
 export const PlayerCharacter: React.FC = () => {
   const groupRef = useRef<THREE.Group>(null);
   const meshGroupRef = useRef<THREE.Group>(null);
+  const jumpTime = useRef(0);
+  const slideTime = useRef(0);
+  const wasJumping = useRef(false);
 
-  // Jump & Slide local timers
-  const jumpProgressRef = useRef(0);
-  const slideProgressRef = useRef(0);
+  const gameState = useGameStore((s) => s.gameState);
+  const previewCharacter = useGameStore((s) => s.previewCharacter);
+  const selectedCharacter = useProgressStore((s) => s.selectedCharacter);
+  const character = getCharacter(gameState === 'CHARACTER_SELECT' ? previewCharacter : selectedCharacter);
 
-  const {
-    gameState,
-    currentLane,
-    isJumping,
-    isSliding,
-    setJumping,
-    setSliding,
-    updateDistance,
-    activePowerUp,
-  } = useGameStore();
-
-  useFrame((_, delta) => {
-    if (!groupRef.current) return;
-
-    // Update game distance score in main loop when playing
-    if (gameState === 'PLAYING') {
-      updateDistance(delta);
+  const getPose = (): FarmerPose => {
+    const s = useGameStore.getState();
+    switch (s.gameState) {
+      case 'PLAYING':
+        if (s.isSliding) return 'slide';
+        if (s.isJumping || playerRuntime.y > 0.15) return 'jump';
+        return 'run';
+      case 'GAMEOVER':
+        return 'fall';
+      case 'CHARACTER_SELECT':
+        return 'wave';
+      default:
+        return 'idle';
     }
+  };
+  const getSpeed = () => getEffectiveSpeed(useGameStore.getState());
 
-    const currentPos = groupRef.current.position;
-    const targetX = LANE_X_POSITIONS[currentLane];
+  useFrame((state, rawDelta) => {
+    const delta = Math.min(rawDelta, 0.05);
+    const group = groupRef.current;
+    const mesh = meshGroupRef.current;
+    if (!group || !mesh) return;
+    const s = useGameStore.getState();
+    const playing = s.gameState === 'PLAYING';
 
-    // 1. Smooth Lane Switching Lerp (X-Axis)
-    currentPos.x = THREE.MathUtils.lerp(currentPos.x, targetX, delta * LANE_SWITCH_SPEED);
-
-    // Dynamic Body Roll (Z-Axis rotation during lane switch)
-    const laneDiff = targetX - currentPos.x;
-    if (meshGroupRef.current) {
-      meshGroupRef.current.rotation.z = THREE.MathUtils.lerp(
-        meshGroupRef.current.rotation.z,
-        -laneDiff * 0.15,
-        delta * 12
-      );
+    // 1. Lane switching (X)
+    const targetX = playing || s.gameState === 'PAUSED' || s.gameState === 'GAMEOVER' || s.gameState === 'COUNTDOWN'
+      ? LANE_X_POSITIONS[s.currentLane]
+      : 0;
+    if (s.gameState !== 'GAMEOVER') {
+      group.position.x = THREE.MathUtils.lerp(group.position.x, targetX, 1 - Math.exp(-delta * LANE_SWITCH_SPEED));
     }
+    const laneDiff = targetX - group.position.x;
+    mesh.rotation.z = THREE.MathUtils.lerp(mesh.rotation.z, -laneDiff * 0.12, 1 - Math.exp(-delta * 12));
+    // Lean into the turn
+    mesh.rotation.y = THREE.MathUtils.lerp(mesh.rotation.y, playing ? laneDiff * 0.25 : 0, 1 - Math.exp(-delta * 10));
 
-    // 2. Jump Parabolic Dynamics (Y-Axis)
-    let posY = 0;
-    if (isJumping) {
-      jumpProgressRef.current += delta;
-      const progress = Math.min(jumpProgressRef.current / JUMP_DURATION, 1.0);
-      posY = Math.sin(progress * Math.PI) * JUMP_HEIGHT;
+    // 2. Jump arc (Y)
+    let y = group.position.y;
+    if (playing) {
+      if (s.isJumping) {
+        if (!wasJumping.current) jumpTime.current = 0;
+        jumpTime.current += delta;
+        const p = Math.min(jumpTime.current / JUMP_DURATION, 1);
+        y = Math.sin(p * Math.PI) * JUMP_HEIGHT;
+        if (p >= 1) s.setJumping(false);
+      } else {
+        // Falling back (fast slam when a slide interrupts a jump)
+        y = Math.max(0, y - delta * (s.isSliding ? 22 : 12));
+      }
+      wasJumping.current = s.isJumping;
 
-      // Slight forward pitch while jumping
-      if (meshGroupRef.current) {
-        meshGroupRef.current.rotation.x = -Math.sin(progress * Math.PI) * 0.3;
+      // 3. Slide timer
+      if (s.isSliding) {
+        slideTime.current += delta;
+        if (slideTime.current >= SLIDE_DURATION) s.setSliding(false);
+      } else {
+        slideTime.current = 0;
       }
 
-      if (jumpProgressRef.current >= JUMP_DURATION) {
-        jumpProgressRef.current = 0;
-        setJumping(false);
-      }
+      if (playerRuntime.immunity > 0) playerRuntime.immunity -= delta;
+    } else if (s.gameState !== 'GAMEOVER' && s.gameState !== 'PAUSED') {
+      y = THREE.MathUtils.lerp(y, 0, 1 - Math.exp(-delta * 10));
+    }
+    group.position.y = y;
+
+    playerRuntime.x = group.position.x;
+    playerRuntime.y = y;
+    playerRuntime.sliding = playing && s.isSliding;
+
+    // Gentle turntable in the character select screen
+    if (s.gameState === 'CHARACTER_SELECT') {
+      group.rotation.y = Math.sin(state.clock.elapsedTime * 0.5) * 0.6;
     } else {
-      jumpProgressRef.current = 0;
+      group.rotation.y = THREE.MathUtils.lerp(group.rotation.y, 0, 1 - Math.exp(-delta * 8));
     }
 
-    // 3. Slide Squat Dynamics
-    let targetScaleY = 1.0;
-    let slideYOffset = 0;
-    if (isSliding) {
-      slideProgressRef.current += delta;
-      targetScaleY = 0.5;
-      slideYOffset = -0.3;
-
-      // Forward tilt during slide
-      if (meshGroupRef.current) {
-        meshGroupRef.current.rotation.x = THREE.MathUtils.lerp(
-          meshGroupRef.current.rotation.x,
-          0.7,
-          delta * 15
-        );
-      }
-
-      if (slideProgressRef.current >= SLIDE_DURATION) {
-        slideProgressRef.current = 0;
-        setSliding(false);
-      }
-    } else {
-      slideProgressRef.current = 0;
-      if (!isJumping && meshGroupRef.current) {
-        meshGroupRef.current.rotation.x = THREE.MathUtils.lerp(
-          meshGroupRef.current.rotation.x,
-          0,
-          delta * 15
-        );
-      }
-    }
-
-    // Apply Y position & scale Y
-    currentPos.y = posY + slideYOffset;
-
-    if (meshGroupRef.current) {
-      meshGroupRef.current.scale.y = THREE.MathUtils.lerp(
-        meshGroupRef.current.scale.y,
-        targetScaleY,
-        delta * 15
-      );
-    }
+    // Blink while invulnerable
+    mesh.visible = !(playing && playerRuntime.immunity > 0 && Math.floor(state.clock.elapsedTime * 12) % 2 === 0);
   });
 
   return (
-    <group ref={groupRef} position={[0, 0, 0]}>
+    <group ref={groupRef}>
       <group ref={meshGroupRef}>
-        {/* Load Spiderman GLTF Model with Procedural Fallback */}
-        <Suspense fallback={<ProceduralTeoMesh />}>
-          <SpidermanGLTFModel />
-        </Suspense>
-
-        {/* Power-Up Active Visual Auras */}
-        {activePowerUp === 'SHIELD' && (
-          <mesh position={[0, 0.9, 0]}>
-            <sphereGeometry args={[1.25, 24, 24]} />
-            <meshStandardMaterial color="#4ade80" transparent opacity={0.4} wireframe />
-          </mesh>
-        )}
-        {activePowerUp === 'MAGNET' && (
-          <mesh position={[0, 0.9, 0]}>
-            <torusGeometry args={[1.1, 0.05, 16, 32]} />
-            <meshBasicMaterial color="#38bdf8" transparent opacity={0.7} />
-          </mesh>
-        )}
-        {activePowerUp === 'NITRO' && (
-          <mesh position={[0, 0.9, 0]}>
-            <sphereGeometry args={[1.3, 16, 16]} />
-            <meshStandardMaterial color="#f97316" transparent opacity={0.45} wireframe />
-          </mesh>
-        )}
+        <ChibiFarmer key={character.id} character={character} getPose={getPose} getSpeed={getSpeed} />
+        <PowerUpAura />
       </group>
+      <DustTrail />
     </group>
   );
 };

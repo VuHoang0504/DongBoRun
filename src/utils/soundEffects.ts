@@ -1,212 +1,204 @@
 /**
- * Web Audio API Sound Synthesizer & Folk BGM for Đồng Bò Rush
- * 100% Procedural synthesis - Zero external audio file download dependencies!
+ * Web Audio sound effects + folk music for Đồng Bò Rush.
+ * 100% procedural synthesis – no audio files to download.
+ *
+ * Routing:  sfxBus ─┐
+ *                   ├─ master ── destination
+ *         musicBus ─┘
  */
+import { FolkMusic, MusicTrack } from '../audio/FolkMusic';
+
+const MUTE_KEY = 'dong_bo_rush_muted';
 
 class SoundEffectsManager {
   private ctx: AudioContext | null = null;
-  private isMuted: boolean = false;
-  private bgmIntervalId: number | null = null;
-  private bgmNoteIndex: number = 0;
-
-  // Vietnamese Pentatonic Scale Frequencies (Hò, Xự, Xang, Xê, Cống): C4, D4, F4, G4, A4, C5
-  private pentatonicNotes = [261.63, 293.66, 349.23, 392.0, 440.0, 523.25];
+  private master: GainNode | null = null;
+  private sfxBus: GainNode | null = null;
+  private musicBus: GainNode | null = null;
+  private music: FolkMusic | null = null;
+  private isMuted: boolean = (() => {
+    try {
+      return localStorage.getItem(MUTE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  })();
+  private musicVolume = 0.7;
+  private sfxVolume = 0.8;
+  private wantedTrack: MusicTrack | null = null;
+  private mood = 0;
 
   private getContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx) {
-        this.ctx = new AudioCtx();
-      }
+      if (!AudioCtx) return null;
+      this.ctx = new AudioCtx();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = this.isMuted ? 0 : 1;
+      this.master.connect(this.ctx.destination);
+      this.sfxBus = this.ctx.createGain();
+      this.sfxBus.gain.value = this.sfxVolume;
+      this.sfxBus.connect(this.master);
+      this.musicBus = this.ctx.createGain();
+      this.musicBus.gain.value = this.musicVolume * 0.6;
+      this.musicBus.connect(this.master);
+      this.music = new FolkMusic(this.ctx, this.musicBus);
+      this.music.setMood(this.mood);
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
-    }
+    if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
     return this.ctx;
   }
 
+  /** Call from a user gesture so browsers allow audio */
+  public unlock() {
+    this.getContext();
+    if (this.wantedTrack && !this.isMuted && !this.music?.playing) this.playMusic(this.wantedTrack);
+  }
+
+  /* ------------------------------------------------------------------ settings */
+
   public toggleMute(): boolean {
-    this.isMuted = !this.isMuted;
-    if (this.isMuted) {
-      this.stopBGM();
-    } else {
-      this.startBGM();
-    }
+    this.setMuted(!this.isMuted);
     return this.isMuted;
+  }
+
+  public setMuted(muted: boolean) {
+    this.isMuted = muted;
+    try {
+      localStorage.setItem(MUTE_KEY, muted ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+    const ctx = this.getContext();
+    if (ctx && this.master) this.master.gain.setTargetAtTime(muted ? 0 : 1, ctx.currentTime, 0.05);
+    if (muted) this.music?.stop(0.2);
+    else if (this.wantedTrack) this.playMusic(this.wantedTrack);
   }
 
   public getIsMuted(): boolean {
     return this.isMuted;
   }
 
-  public playCoinSound() {
-    if (this.isMuted) return;
-    const ctx = this.getContext();
-    if (!ctx) return;
-
-    const osc1 = ctx.createOscillator();
-    const osc2 = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc1.type = 'sine';
-    osc2.type = 'triangle';
-
-    const now = ctx.currentTime;
-    osc1.frequency.setValueAtTime(987.77, now); // B5
-    osc1.frequency.setValueAtTime(1318.51, now + 0.08); // E6
-
-    osc2.frequency.setValueAtTime(1975.53, now);
-    osc2.frequency.setValueAtTime(2637.02, now + 0.08);
-
-    gain.gain.setValueAtTime(0.15, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
-
-    osc1.connect(gain);
-    osc2.connect(gain);
-    gain.connect(ctx.destination);
-
-    osc1.start(now);
-    osc2.start(now);
-    osc1.stop(now + 0.25);
-    osc2.stop(now + 0.25);
+  public setVolumes(music: number, sfx: number) {
+    this.musicVolume = music;
+    this.sfxVolume = sfx;
+    if (this.ctx && this.musicBus && this.sfxBus) {
+      this.musicBus.gain.setTargetAtTime(music * 0.6, this.ctx.currentTime, 0.05);
+      this.sfxBus.gain.setTargetAtTime(sfx, this.ctx.currentTime, 0.05);
+    }
   }
 
-  public playJumpSound() {
-    if (this.isMuted) return;
-    const ctx = this.getContext();
-    if (!ctx) return;
+  /* ------------------------------------------------------------------ music */
 
+  public playMusic(track: MusicTrack) {
+    this.wantedTrack = track;
+    if (this.isMuted) return;
+    // Only start once the context exists (after a user gesture)
+    if (!this.ctx) return;
+    this.getContext();
+    this.music?.play(track);
+    this.music?.duck(false);
+  }
+
+  public stopMusic() {
+    this.wantedTrack = null;
+    this.music?.stop();
+  }
+
+  public duckMusic(on: boolean) {
+    this.music?.duck(on);
+  }
+
+  public setMusicMood(index: number) {
+    this.mood = index;
+    this.music?.setMood(index);
+  }
+
+  /** Back-compat helpers */
+  public startBGM() {
+    this.playMusic('run');
+  }
+  public stopBGM() {
+    this.stopMusic();
+  }
+
+  /* ------------------------------------------------------------------ sfx helpers */
+
+  private tone(
+    type: OscillatorType,
+    from: number,
+    to: number,
+    start: number,
+    dur: number,
+    vol: number,
+    glide: 'exp' | 'step' = 'exp'
+  ) {
+    const ctx = this.getContext();
+    if (!ctx || !this.sfxBus || this.isMuted) return;
+    const t = ctx.currentTime + start;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-
-    osc.type = 'sine';
-    const now = ctx.currentTime;
-
-    osc.frequency.setValueAtTime(220, now);
-    osc.frequency.exponentialRampToValueAtTime(650, now + 0.2);
-
-    gain.gain.setValueAtTime(0.2, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
-
+    osc.type = type;
+    osc.frequency.setValueAtTime(from, t);
+    if (glide === 'exp') osc.frequency.exponentialRampToValueAtTime(to, t + dur * 0.8);
+    else osc.frequency.setValueAtTime(to, t + dur * 0.35);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(vol, t + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.sfxBus);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+  }
 
-    osc.start(now);
-    osc.stop(now + 0.25);
+  /* ------------------------------------------------------------------ sfx */
+
+  /** "Ting!" – two bell partials like a small brass coin */
+  public playCoinSound() {
+    this.tone('sine', 1318.5, 1318.5, 0, 0.22, 0.13, 'step');
+    this.tone('sine', 1975.5, 2637, 0, 0.18, 0.06, 'step');
+  }
+
+  /** "Hụp!" whoosh upwards */
+  public playJumpSound() {
+    this.tone('sine', 260, 720, 0, 0.22, 0.18);
+    this.tone('triangle', 520, 1100, 0.02, 0.15, 0.05);
   }
 
   public playSlideSound() {
-    if (this.isMuted) return;
-    const ctx = this.getContext();
-    if (!ctx) return;
-
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = 'triangle';
-    const now = ctx.currentTime;
-
-    osc.frequency.setValueAtTime(350, now);
-    osc.frequency.exponentialRampToValueAtTime(120, now + 0.25);
-
-    gain.gain.setValueAtTime(0.15, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    osc.start(now);
-    osc.stop(now + 0.3);
+    this.tone('triangle', 420, 140, 0, 0.28, 0.14);
   }
 
+  /** Rising đàn tranh glissando in the pentatonic scale */
   public playPowerUpSound() {
-    if (this.isMuted) return;
-    const ctx = this.getContext();
-    if (!ctx) return;
-
-    const notes = [523.25, 659.25, 783.99, 1046.5]; // C5, E5, G5, C6
-    const now = ctx.currentTime;
-
-    notes.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.07);
-
-      gain.gain.setValueAtTime(0.18, now + idx * 0.07);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.07 + 0.25);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      osc.start(now + idx * 0.07);
-      osc.stop(now + idx * 0.07 + 0.25);
-    });
+    [587.3, 659.3, 784, 880, 1174.7].forEach((f, i) => this.tone('triangle', f, f, i * 0.055, 0.3, 0.13, 'step'));
   }
 
+  public playMissionSound() {
+    [784, 988, 1174.7, 1568].forEach((f, i) => this.tone('sine', f, f, i * 0.08, 0.35, 0.12, 'step'));
+  }
+
+  /** Shield breaking: crunchy leaf burst */
+  public playShieldBreakSound() {
+    this.tone('square', 600, 180, 0, 0.18, 0.06);
+    this.tone('triangle', 300, 90, 0.02, 0.25, 0.12);
+  }
+
+  /** A sad "úm bòooo" moo slide + descending notes */
   public playGameOverSound() {
-    if (this.isMuted) return;
-    const ctx = this.getContext();
-    if (!ctx) return;
-
-    const notes = [440, 415.3, 392, 349.23]; // A4, G#4, G4, F4
-    const now = ctx.currentTime;
-
-    notes.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.12);
-
-      gain.gain.setValueAtTime(0.15, now + idx * 0.12);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.12 + 0.35);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      osc.start(now + idx * 0.12);
-      osc.stop(now + idx * 0.12 + 0.35);
-    });
+    this.tone('sawtooth', 220, 110, 0, 0.7, 0.09);
+    [440, 392, 329.6, 293.7].forEach((f, i) => this.tone('triangle', f, f * 0.97, 0.15 + i * 0.14, 0.4, 0.12));
   }
 
-  public startBGM() {
-    if (this.isMuted || this.bgmIntervalId !== null) return;
-    const ctx = this.getContext();
-    if (!ctx) return;
-
-    // Rhythmic Folk Arpeggiator Loop
-    this.bgmIntervalId = window.setInterval(() => {
-      if (this.isMuted || !this.ctx) return;
-
-      const freq = this.pentatonicNotes[this.bgmNoteIndex % this.pentatonicNotes.length];
-      this.bgmNoteIndex = (this.bgmNoteIndex + 1) % this.pentatonicNotes.length;
-
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-
-      osc.type = 'sine';
-      const now = this.ctx.currentTime;
-      osc.frequency.setValueAtTime(freq, now);
-
-      gain.gain.setValueAtTime(0.04, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
-
-      osc.connect(gain);
-      gain.connect(this.ctx.destination);
-
-      osc.start(now);
-      osc.stop(now + 0.28);
-    }, 240); // 240ms BPM arpeggio pace
+  /** Short wooden 'tock' (mõ) for UI buttons and the countdown */
+  public playClickSound() {
+    this.tone('sine', 950, 820, 0, 0.07, 0.16);
   }
 
-  public stopBGM() {
-    if (this.bgmIntervalId !== null) {
-      clearInterval(this.bgmIntervalId);
-      this.bgmIntervalId = null;
-    }
+  public playCountdownGo() {
+    this.tone('triangle', 1174.7, 1174.7, 0, 0.35, 0.16, 'step');
+    this.tone('sine', 587.3, 587.3, 0, 0.35, 0.1, 'step');
   }
 }
 

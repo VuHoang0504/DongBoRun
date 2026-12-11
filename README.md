@@ -53,8 +53,11 @@ Dự án ứng dụng các công nghệ Web & 3D hiện đại nhất:
 
 ## ✨ TÍNH NĂNG NỔI BẬT
 
+- 🧑‍🌾 **4 nhân vật chibi nông dân** (Tèo, Na, Bác Ba, Bà Tư) với nón lá, khăn rằn, đòn gánh và kỹ năng riêng; mở khóa bằng xu tích lũy.
 - 🏃 **Hệ thống 3 làn đường (3-Lane Endless Track)**: Chuyển làn mượt mà với thuật toán nội suy `lerp`.
-- 🐂 **Chướng ngại vật làng quê Việt Nam**: Đống rơm vàng, Trâu/Bò, Cổng làng cổ kính.
+- 🐂 **Chướng ngại vật làng quê Việt Nam**: Đống rơm, xe bò, bò vàng, trâu đi ngang, cây tre ngả, cổng làng — sinh ngẫu nhiên theo ~14 pattern, khó dần theo quãng đường, luôn có lối thoát.
+- 🌅 **Phong cảnh đổi theo chặng**: Ban mai → hoàng hôn → đêm trăng đom đóm; ruộng lúa đung đưa theo gió, nhà mái ngói, cây cau, bụi tre, ao sen, diều.
+- ✖️ **Hệ số nhân điểm** (+1 mỗi 20 xu), **nhiệm vụ hằng ngày**, **cửa hàng nâng cấp vật phẩm**, **hồi sinh** và đếm ngược 3-2-1.
 - ⚡ **Vật phẩm Power-ups đặc trưng**:
   - 🛡️ **Bánh Chưng**: Shield lá dong bảo vệ khỏi 1 lần va chạm.
   - 🧲 **Nón Lá**: Nam châm tự động hút Coin xung quanh.
